@@ -1,0 +1,6 @@
+{
+  "problem": "qcode-36-18",
+  "value": 6,
+  "by": "laurilehtinen",
+  "notes": "Pure GF(4)-linear Z_9 4-block quasi-cyclic [[36,18,6]] qubit stabilizer code (rank 18, all 18x18 pairs commute, exact minimum distance d=6 with 0 logical and 0 stabilizer errors of weight 1..5)."
+}
