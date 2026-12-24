@@ -875,7 +875,70 @@ def dinic_strassen_exact_int(mu_num, target_num):
     return True, n_arcs
 
 
-def verify_link_exact_64col(ctx, p_frac, q_frac, R_int, W_orb_int, TAU24_int, TAU24_lo_int=None, ALPHA_int=None):
+def precompute_compressed_subs(ctx):
+    """Precompute exact unique (c0, c1, c2, c3, c4) exit-class compression per (L0, sub) once across all links."""
+    t0 = time.time()
+    c_l1 = ctx["c_l1"]; c_fp = ctx["c_fp"]; cid_arr = ctx["cid_arr"]; nS = len(ctx["hists"])
+    comp_subs = []
+    max_nU = 0
+    for (_, pop0, a_masks, a_fps, sub_list) in ctx["l0_pat_data"]:
+        na = len(a_masks)
+        a_to_b = np.zeros((na, nS), dtype=np.uint8)
+        for i in range(na):
+            am = a_masks[i]
+            for j in range(5):
+                a_to_b[i] |= np.where((c_l1[:, j] & am) != 0, np.uint8(1 << j), np.uint8(0))
+        if na > 1:
+            reach_a = np.zeros((na, nS), dtype=np.uint8)
+            for i in range(na):
+                reach_a[i] = np.uint8(1 << i)
+            for _ in range(na - 1):
+                for i in range(na):
+                    for k in range(i + 1, na):
+                        shared = (a_to_b[i] & a_to_b[k]) != 0
+                        if np.any(shared):
+                            mb = np.where(shared, a_to_b[i] | a_to_b[k], a_to_b[i])
+                            a_to_b[k] = np.where(shared, mb, a_to_b[k]); a_to_b[i] = mb
+                            ma = np.where(shared, reach_a[i] | reach_a[k], reach_a[i])
+                            reach_a[k] = np.where(shared, ma, reach_a[k]); reach_a[i] = ma
+        comp_fp = np.zeros((na, nS), dtype=np.uint64)
+        for i in range(na):
+            fp_i = np.full(nS, np.uint64(a_fps[i]), dtype=np.uint64)
+            if na > 1:
+                for k in range(na):
+                    if k != i:
+                        fp_i |= np.where((reach_a[i] & (1 << k)) != 0, np.uint64(a_fps[k]), np.uint64(0))
+            for j in range(5):
+                fp_i |= np.where((a_to_b[i] & (1 << j)) != 0, c_fp[:, j], np.uint64(0))
+            comp_fp[i] = fp_i
+        for (sub, pat_items) in sub_list:
+            fp_sub = None
+            for i in range(na):
+                if (sub >> i) & 1:
+                    fp_sub = comp_fp[i].copy() if fp_sub is None else (fp_sub | comp_fp[i])
+            key = (
+                cid_arr[fp_sub & np.uint64(511)].astype(np.uint64)
+                | (cid_arr[(fp_sub >> np.uint64(9)) & np.uint64(511)].astype(np.uint64) << np.uint64(7))
+                | (cid_arr[(fp_sub >> np.uint64(18)) & np.uint64(511)].astype(np.uint64) << np.uint64(14))
+                | (cid_arr[(fp_sub >> np.uint64(27)) & np.uint64(511)].astype(np.uint64) << np.uint64(21))
+                | (cid_arr[(fp_sub >> np.uint64(36)) & np.uint64(511)].astype(np.uint64) << np.uint64(28))
+            )
+            ukey, inv = np.unique(key, return_inverse=True)
+            nU = len(ukey)
+            if nU > max_nU:
+                max_nU = nU
+            uc0 = (ukey & np.uint64(127)).astype(np.uint8)
+            uc1 = ((ukey >> np.uint64(7)) & np.uint64(127)).astype(np.uint8)
+            uc2 = ((ukey >> np.uint64(14)) & np.uint64(127)).astype(np.uint8)
+            uc3 = ((ukey >> np.uint64(21)) & np.uint64(127)).astype(np.uint8)
+            uc4 = ((ukey >> np.uint64(28)) & np.uint64(127)).astype(np.uint8)
+            comp_subs.append((pop0, pat_items, uc0, uc1, uc2, uc3, uc4, inv.astype(np.uint16), nU))
+    print(f"[UPPER] Compressed {len(comp_subs)} (L0, sub) exit-class tables (max_nU={max_nU}) in {time.time() - t0:.2f}s",
+          file=sys.stderr, flush=True)
+    return comp_subs, max_nU
+
+
+def verify_link_exact_64col(ctx, p_frac, q_frac, R_int, W_orb_int, TAU24_int, TAU24_lo_int=None, ALPHA_int=None, comp_cache=None):
     t0 = time.time()
     D = 2048
     M_ALPHA = 1024
@@ -944,144 +1007,121 @@ def verify_link_exact_64col(ctx, p_frac, q_frac, R_int, W_orb_int, TAU24_int, TA
         w12_lo[s] = scaled // pd18
         w12_hi[s] = (scaled + pd18 - 1) // pd18
 
-    # Provable IEEE-754 float64 exactness guards (< 2^53 -> ZERO rounding bits in ind_mat @ B!)
-    w_hi_i = w12_lo >> 14
-    w_lo_i = w12_lo & 0x3FFF
-    assert int(np.sum(w_hi_i)) * (1 << 24) < (1 << 53)
-    assert int(np.sum(w_lo_i)) * (1 << 24) < (1 << 53)
+    # Provable IEEE-754 float64 exactness guards (< 2^53 -> ZERO rounding bits in bincount and ind_mat @ B!)
+    assert int(np.sum(w12_lo)) < (1 << 53)
     assert int(np.sum(w12_hi)) < (1 << 53)
+    assert int(np.sum(w12_lo >> 14)) * (1 << 24) < (1 << 53)
+    assert int(np.sum(w12_lo & 0x3FFF)) * (1 << 24) < (1 << 53)
+    w12_lo_f = w12_lo.astype(np.float64)
+    w12_hi_f = w12_hi.astype(np.float64)
 
-    w_hi_f = w_hi_i.astype(np.float64)
-    w_lo_f = w_lo_i.astype(np.float64)
-    B = np.empty((nS, 64), dtype=np.float64)
-    B[:, 0] = w12_lo.astype(np.float64)
-    B[:, 1] = w12_hi.astype(np.float64)
-    IND_BUF = np.empty((512, nS), dtype=np.float64)
+    if comp_cache is None:
+        comp_subs, max_nU = precompute_compressed_subs(ctx)
+    else:
+        comp_subs, max_nU = comp_cache
+
+    B_buf = np.empty((max_nU, 64), dtype=np.float64)
+    IND_FLAT = np.empty(512 * max_nU, dtype=np.float64)
+    P32_buf = np.empty((max_nU, 32), dtype=np.int64)
+    PI24_buf = np.empty((max_nU, 32), dtype=np.float64)
 
     mass_lo = [[0] * 102 for _ in range(10)]
     mass_hi = [[0] * 102 for _ in range(10)]
-    pi_lo = [[[0] * 32 for _ in range(102)] for _ in range(10)]
+    pi_lo = np.zeros((10, 102, 32), dtype=object)
 
-    c_l1 = ctx["c_l1"]; c_fp = ctx["c_fp"]
     R_arr = np.array(R_int, dtype=np.int64)
     S_arr = np.int64(D) - R_arr
-    TAU_arr = np.array(TAU24_int, dtype=np.int64)
-    TAU_lo_arr = np.array(TAU24_lo_int, dtype=np.int64)
+    TAU_arr = [int(x) for x in TAU24_int]
+    TAU_lo_arr = [int(x) for x in TAU24_lo_int]
     ALP_arr = [int(x) for x in ALPHA_int]
+    perm32_g_m1 = [perm32_gather[g][1:].astype(np.intp) - 1 for g in range(8)]
 
-    for (_, pop0, a_masks, a_fps, sub_list) in ctx["l0_pat_data"]:
-        na = len(a_masks)
-        a_to_b = np.zeros((na, nS), dtype=np.uint8)
-        for i in range(na):
-            am = a_masks[i]
-            for j in range(5):
-                a_to_b[i] |= np.where((c_l1[:, j] & am) != 0, np.uint8(1 << j), np.uint8(0))
-        if na > 1:
-            reach_a = np.zeros((na, nS), dtype=np.uint8)
-            for i in range(na):
-                reach_a[i] = np.uint8(1 << i)
-            for _ in range(na - 1):
-                for i in range(na):
-                    for k in range(i + 1, na):
-                        shared = (a_to_b[i] & a_to_b[k]) != 0
-                        if np.any(shared):
-                            mb = np.where(shared, a_to_b[i] | a_to_b[k], a_to_b[i])
-                            a_to_b[k] = np.where(shared, mb, a_to_b[k]); a_to_b[i] = mb
-                            ma = np.where(shared, reach_a[i] | reach_a[k], reach_a[i])
-                            reach_a[k] = np.where(shared, ma, reach_a[k]); reach_a[i] = ma
-        comp_fp = np.zeros((na, nS), dtype=np.uint64)
-        for i in range(na):
-            fp_i = np.full(nS, np.uint64(a_fps[i]), dtype=np.uint64)
-            if na > 1:
-                for k in range(na):
-                    if k != i:
-                        fp_i |= np.where((reach_a[i] & (1 << k)) != 0, np.uint64(a_fps[k]), np.uint64(0))
-            for j in range(5):
-                fp_i |= np.where((a_to_b[i] & (1 << j)) != 0, c_fp[:, j], np.uint64(0))
-            comp_fp[i] = fp_i
+    for (pop0, pat_items, uc0, uc1, uc2, uc3, uc4, inv, nU) in comp_subs:
+        tau_lists = []
+        tot_rows = 0
+        for (_, entries) in pat_items:
+            tvals = set()
+            for (c, _, _) in entries:
+                if R_int[c] > 0:
+                    if ALP_arr[c] < M_ALPHA:
+                        tvals.add(TAU_arr[c])
+                    if ALP_arr[c] > 0:
+                        tvals.add(TAU_lo_arr[c])
+            tset = sorted(tvals)
+            tau_lists.append(tset)
+            tot_rows += len(tset)
+        if tot_rows == 0:
+            continue
+
+        # Exact bincount aggregation over identical (c0..c4) exit-class tuples (sum < 2^53 -> bit-exact).
+        u_lo_i = np.bincount(inv, weights=w12_lo_f, minlength=nU).astype(np.int64)
+        u_hi_f = np.bincount(inv, weights=w12_hi_f, minlength=nU)
+        u_hi_limb = u_lo_i >> 14
+        u_lo_limb = u_lo_i & 0x3FFF
+        assert int(np.sum(u_hi_limb)) * (1 << 24) < (1 << 53)
+        assert int(np.sum(u_lo_limb)) * (1 << 24) < (1 << 53)
+        w_hi_f = u_hi_limb.astype(np.float64)
+        w_lo_f = u_lo_limb.astype(np.float64)
+
+        p2 = np.empty((nU, 2), dtype=np.int64); p2[:, 0] = S_arr[uc0]; p2[:, 1] = R_arr[uc0]
+        p4 = np.empty((nU, 4), dtype=np.int64); p4[:, :2] = p2 * S_arr[uc1][:, None]; p4[:, 2:] = p2 * R_arr[uc1][:, None]
+        p8 = np.empty((nU, 8), dtype=np.int64); p8[:, :4] = p4 * S_arr[uc2][:, None]; p8[:, 4:] = p4 * R_arr[uc2][:, None]
+        p16 = np.empty((nU, 16), dtype=np.int64); p16[:, :8] = p8 * S_arr[uc3][:, None]; p16[:, 8:] = p8 * R_arr[uc3][:, None]
+        p32 = P32_buf[:nU]
+        np.multiply(p16, S_arr[uc4][:, None], out=p32[:, :16])
+        np.multiply(p16, R_arr[uc4][:, None], out=p32[:, 16:])
+        np.right_shift(p32, 31, out=p32)
+        PI24_f = PI24_buf[:nU]
+        np.copyto(PI24_f, p32)
+
+        pats = [pat for pat, _ in pat_items]
+        sc_all = (PI24_f @ W_pat_f[pats].T).astype(np.int64)
+
+        need = tot_rows * nU
+        if need > IND_FLAT.size:
+            IND_FLAT = np.empty(need + 64 * max_nU, dtype=np.float64)
+        ind_mat = IND_FLAT[:need].reshape(tot_rows, nU)
+        r_cur = 0
+        for idx_p, tset in enumerate(tau_lists):
+            if tset:
+                m = len(tset)
+                t_arr = np.array(tset, dtype=np.int64)[:, None]
+                ind_mat[r_cur:r_cur + m] = (sc_all[:, idx_p][None, :] >= t_arr)
+                r_cur += m
+
+        B = B_buf[:nU]
+        B[:, 0] = u_lo_i
+        B[:, 1] = u_hi_f
+        pi_pos = PI24_f[:, 1:]
+        np.multiply(w_hi_f[:, None], pi_pos, out=B[:, 2:33])
+        np.multiply(w_lo_f[:, None], pi_pos, out=B[:, 33:64])
+        R_out = (ind_mat @ B).astype(np.int64)
+        R_pi = (R_out[:, 2:33] << 14) + R_out[:, 33:64]
 
         ml_p = mass_lo[pop0]; mh_p = mass_hi[pop0]; pl_p = pi_lo[pop0]
-
-        for (sub, pat_items) in sub_list:
-            fp_sub = None
-            for i in range(na):
-                if (sub >> i) & 1:
-                    fp_sub = comp_fp[i].copy() if fp_sub is None else (fp_sub | comp_fp[i])
-            c0 = cid_arr[fp_sub & np.uint64(511)]
-            c1 = cid_arr[(fp_sub >> np.uint64(9)) & np.uint64(511)]
-            c2 = cid_arr[(fp_sub >> np.uint64(18)) & np.uint64(511)]
-            c3 = cid_arr[(fp_sub >> np.uint64(27)) & np.uint64(511)]
-            c4 = cid_arr[(fp_sub >> np.uint64(36)) & np.uint64(511)]
-
-            p2 = np.stack([S_arr[c0], R_arr[c0]], axis=1)
-            p4 = np.concatenate([p2 * S_arr[c1][:, None], p2 * R_arr[c1][:, None]], axis=1)
-            p8 = np.concatenate([p4 * S_arr[c2][:, None], p4 * R_arr[c2][:, None]], axis=1)
-            p16 = np.concatenate([p8 * S_arr[c3][:, None], p8 * R_arr[c3][:, None]], axis=1)
-            PI24_f = ((np.concatenate([p16 * S_arr[c4][:, None], p16 * R_arr[c4][:, None]], axis=1)) >> 31).astype(np.float64)
-
-            pats = [pat for pat, _ in pat_items]
-            sc_all = (PI24_f @ W_pat_f[pats].T).astype(np.int64)
-
-            tau_lists = []
-            tot_rows = 0
-            for idx_p, (_, entries) in enumerate(pat_items):
-                tvals = set()
-                for (c, _, _) in entries:
-                    if R_int[c] > 0:
-                        if ALP_arr[c] < M_ALPHA:
-                            tvals.add(int(TAU_arr[c]))
-                        if ALP_arr[c] > 0:
-                            tvals.add(int(TAU_lo_arr[c]))
-                tset = sorted(tvals)
-                tau_lists.append(tset)
-                tot_rows += len(tset)
-            if tot_rows == 0:
+        row_cursor = 0
+        for idx_p, (_, entries) in enumerate(pat_items):
+            tset = tau_lists[idx_p]
+            if not tset:
                 continue
-            if tot_rows > IND_BUF.shape[0]:
-                IND_BUF = np.empty((tot_rows + 64, nS), dtype=np.float64)
-            r_cur = 0
-            for idx_p, tset in enumerate(tau_lists):
-                if tset:
-                    sc = sc_all[:, idx_p]
-                    for tv in tset:
-                        IND_BUF[r_cur] = (sc >= tv)
-                        r_cur += 1
-            ind_mat = IND_BUF[:tot_rows]
-
-            pi_pos = PI24_f[:, 1:]
-            B[:, 2:33] = w_hi_f[:, None] * pi_pos
-            B[:, 33:64] = w_lo_f[:, None] * pi_pos
-            R_out = (ind_mat @ B).astype(np.int64)
-
-            row_cursor = 0
-            for idx_p, (_, entries) in enumerate(pat_items):
-                tset = tau_lists[idx_p]
-                if not tset:
+            tau_to_row = {tv: row_cursor + k for k, tv in enumerate(tset)}
+            row_cursor += len(tset)
+            for (c, g, mult8) in entries:
+                if R_int[c] == 0:
                     continue
-                tau_to_row = {tv: row_cursor + k for k, tv in enumerate(tset)}
-                row_cursor += len(tset)
-                for (c, g, mult8) in entries:
-                    if R_int[c] == 0:
-                        continue
-                    ac = ALP_arr[c]
-                    g_gather = perm32_gather[g]
-                    dst = pl_p[c]
-                    if ac < M_ALPHA:
-                        w_m = mult8 * (M_ALPHA - ac)
-                        rv = R_out[tau_to_row[int(TAU_arr[c])]]
-                        ml_p[c] += w_m * int(rv[0])
-                        mh_p[c] += w_m * int(rv[1])
-                        for x_new in range(1, 32):
-                            xo = int(g_gather[x_new]) - 1
-                            dst[x_new] += w_m * ((int(rv[2 + xo]) << 14) + int(rv[33 + xo]))
-                    if ac > 0:
-                        w_m = mult8 * ac
-                        rv = R_out[tau_to_row[int(TAU_lo_arr[c])]]
-                        ml_p[c] += w_m * int(rv[0])
-                        mh_p[c] += w_m * int(rv[1])
-                        for x_new in range(1, 32):
-                            xo = int(g_gather[x_new]) - 1
-                            dst[x_new] += w_m * ((int(rv[2 + xo]) << 14) + int(rv[33 + xo]))
+                ac = ALP_arr[c]; xo = perm32_g_m1[g]
+                if ac < M_ALPHA:
+                    w_m = mult8 * (M_ALPHA - ac)
+                    r_i = tau_to_row[TAU_arr[c]]
+                    ml_p[c] += w_m * int(R_out[r_i, 0])
+                    mh_p[c] += w_m * int(R_out[r_i, 1])
+                    pl_p[c, 1:] += R_pi[r_i, xo].astype(object) * w_m
+                if ac > 0:
+                    w_m = mult8 * ac
+                    r_i = tau_to_row[TAU_lo_arr[c]]
+                    ml_p[c] += w_m * int(R_out[r_i, 0])
+                    mh_p[c] += w_m * int(R_out[r_i, 1])
+                    pl_p[c, 1:] += R_pi[r_i, xo].astype(object) * w_m
 
     pd9 = pd ** 9
     pw9_num = [(pn ** k) * (qn ** (9 - k)) for k in range(10)]
@@ -1106,7 +1146,7 @@ def verify_link_exact_64col(ctx, p_frac, q_frac, R_int, W_orb_int, TAU24_int, TA
         mu_num = [0] * 32
         s_pos = 0
         for x in range(1, 32):
-            v = sum(pw9_num[k] * pi_lo[k][c][x] for k in range(1, 10)) * qd5
+            v = sum(pw9_num[k] * int(pi_lo[k, c, x]) for k in range(1, 10)) * qd5
             mu_num[x] = v
             s_pos += v
         mu_num[0] = P_hi_num * S_PI * qd5 - s_pos
@@ -1195,6 +1235,7 @@ def certify_upper_chain():
     raw = json.loads(zlib.decompress(base64.b64decode(CHAIN_CERT_B64)).decode("utf-8"))
     assert isinstance(raw, list) and len(raw) >= 1
     ctx = build_exact_3x3x3_touch16()
+    comp_cache = precompute_compressed_subs(ctx)
     q_cur = Fraction(1, 2)  # Campanino & Russo (1985): p_c^site(Z^3) <= 1/2
     for idx, link in enumerate(raw):
         p_f = Fraction(int(link["p_num"]), int(link["p_den"]))
@@ -1203,7 +1244,7 @@ def certify_upper_chain():
         W_orb = np.array(link["W_orb"], dtype=np.int64)
         verify_link_exact_64col(
             ctx, p_f, q_f, link["R"], W_orb, link["TAU24"],
-            link.get("TAU24_lo"), link.get("ALPHA"),
+            link.get("TAU24_lo"), link.get("ALPHA"), comp_cache=comp_cache,
         )
         q_cur = p_f
     return q_cur
