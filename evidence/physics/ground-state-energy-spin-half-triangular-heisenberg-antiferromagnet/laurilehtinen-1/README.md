@@ -68,3 +68,5 @@ All variational-energy errors are rigorously bounded in `certified_upper`:
 - **Prior Left to Solve PRs:** `#353517` (`jjoshua2`, verifier code, embedded overlap/gate data, and proof architecture; revisions also draw on `jjoshua2/open-problems` commit `309e4a4be4c5d113e2bc0c498e56fa310512209d`), `#346828` (`FMP-engineer`), `#334943` (`nobody519`), `#318511` (`titoreinaldo`), and `#296385` (`rongou`) for the strip-plus-seam-gates construction.
 - **Literature:** Lieb and Ruskai (1973), *J. Math. Phys.* 14, 1938 (weak monotonicity); Lieb (1973), *Adv. Math.* 11, 267 (concavity of trace-exp); Poulin and Hastings (2011), *Phys. Rev. Lett.* 106, 080403; Fawzi, Fawzi and Scalet (2024), *J. Math. Phys.* 65, 032201; Kull, Schuch, Dive and Navascués (2024), arXiv:2212.03014.
 - **Tools and model:** Generated and verified using Antigravity with model `Gemini Helium (XHigh)`, Python (`numpy`, standard library only), and Left to Solve's local format/claim checkers (`physics_evidence_check.py`, `physics_claim.py`).
+
+- Re-triggered CI after GitHub HTTP 429 sparse-fetch failure on run `52011767784` (no code changes).
