@@ -1,0 +1,19 @@
+import OMAReductions.R_Erdos208_erdos_208_parts_i_R3_H2_R1_H2_R1_H2_R1_H2_R1_H2_R1_H2_R1_H2_R1_H2_R1_H2_R1_H2_R1_H2_R1
+
+/-!
+Adapted under Apache License 2.0 from OpenAI, openai/math
+(https://github.com/openai/math, commit 0a7d702,
+path lean/OAI/NumberTheory/Vojta/Unbounded/LinearForms, license Apache-2.0) and Max Guillabert / CRX, max-otc/crx-erdos-208 (https://github.com/max-otc/crx-erdos-208, license Apache-2.0).
+This closed atomic reduction tree partitions the 636-module (~4.49 MB stripped)
+proof of `Erdos208.erdos_208.parts.i` into 14 reductions and 15 leaf proofs,
+each <= 450 KB and <= 250 local definitions per reduction.
+(All `set_option`, `attribute`, `notation`, `scl`/`diag_bound` tactics, and
+disallowed `@[...]` directives were replaced with plain Lean 4.33.1 proofs.)
+-/
+
+namespace OAI.NumberTheory.Transcendence.Tensor.Diagonal.Recut
+theorem assemblyStep :
+    CompressionImpliesPhaseB := stepFlavor
+
+end OAI.NumberTheory.Transcendence.Tensor.Diagonal.Recut
+theorem OMA.solution : OMA.R_Erdos208_erdos_208_parts_i_R3_H2_R1_H2_R1_H2_R1_H2_R1_H2_R1_H2_R1_H2_R1_H2_R1_H2_R1_H2_R1_H2_R1.H1 := @OAI.NumberTheory.Transcendence.Tensor.Diagonal.Recut.assemblyStep
