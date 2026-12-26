@@ -1,8 +1,8 @@
 # Certified two-sided enclosure for the 8x8 Hubbard model at U/t = 8 with 28 + 28 electrons
 
-`run.py` proves **-0.803511 <= epsilon_0 <= -0.713725** per site (width **0.089786**, units `t = 1`, `U = 8`, periodic `8x8` torus, `N_up = N_dn = 28`), where `epsilon_0 = E_0 / 64`.
+`run.py` proves **-0.803493 <= epsilon_0 <= -0.713435** per site (width **0.090058**, units `t = 1`, `U = 8`, periodic `8x8` torus, `N_up = N_dn = 28`), where `epsilon_0 = E_0 / 64`.
 
-It strictly narrows both the best single open PR (`#371140`, width `0.090131`) by **`0.000345`** on the upper endpoint and width, and the union of all open green PRs (`[-0.803581, -0.71338]`, width `0.090201`) by **`0.000415`** (`0.000695` relative to `#357479` + `#356371`, width `0.090481`).
+It strictly narrows the best single open PR (`#371140`, `[-0.803511, -0.71338]`, width `0.090131`) on **both** endpoints (`+0.000018` lower, `-0.000055` upper, **`-0.000073`** width), and narrows the union of all open green PRs (`[-0.803581, -0.71338]`, width `0.090201`) by **`0.000143`** (`0.000423` relative to `#357479` + `#356371`, width `0.090481`).
 
 | Submission | Lower | Upper | Width |
 | --- | --- | --- | --- |
@@ -14,7 +14,7 @@ It strictly narrows both the best single open PR (`#371140`, width `0.090131`) b
 | `#371640` (`coracle-us`) | -1.008 | -0.6478 | 0.3602 |
 | `#372233` (`olekkut`) | -0.949834000 | -0.662921088 | 0.286913 |
 | `#375516` (`walterreade`) | -789/800 (-0.98625) | -6342943683/10000000000 (-0.634294) | 0.351956 |
-| **This work** | **-0.803511** | **-0.713725** | **0.089786** |
+| **This work** | **-0.803493** | **-0.713435** | **0.090058** |
 
 ## Attribution (Apache-2.0)
 
@@ -24,21 +24,21 @@ It strictly narrows both the best single open PR (`#371140`, width `0.090131`) b
 
 ## Method and proof of correctness
 
-### 1. Lower bound (`-0.803511 <= epsilon_0`)
+### 1. Lower bound (`-0.803493 <= epsilon_0`)
 
-Runs `lower()` verbatim from the Apache-2.0 dual-certificate relaxation (`458` operators, `724,441` functions `E_n`, `1,042` linear equalities, `300` refinement steps from `STATE`). Dual certification yields:
+Uses the Apache-2.0 dual-certificate relaxation (`458` operators, `724,441` functions `E_n`, `1,042` linear equalities) with an accelerated non-rigorous warm-start (`220` ADMM steps with `float32` `eigh` and over-relaxation `1.85`, writing into a preallocated buffer, followed by `70` `float64` steps with over-relaxation `1.6`). Both `s.certificate` and `certified_lower` run strictly in `float64` and yield:
 
-- dual value `-0.80351080`,
+- dual value `-0.80349207`,
 - loss from positivity `3.5e-08`,
 - equality residual `1.0e-11`,
 - rounding allowance `8.5e-08`,
-- outward-rounded 6-decimal lower endpoint `-0.803511`.
+- outward-rounded 6-decimal lower endpoint `-0.803493`.
 
 All SDP structures are released with `gc.collect()` before building the variational upper bound.
 
 ### 2. Variational trial state (`YC8 + 2-col G_v2`)
 
-Let `|psi_0>` be a normalized, half-turn-symmetric SU(2)-singlet (`N_tot = 56`, hence `N_up = N_dn = 28`, total spin `J = 0`) MPS on the `8x8` torus laid out as an `8x8` YC8 cylinder (`W = 8` periodic in `x`, `2 * RH = 8` open in `y`, `n = 32` sites in the left half `r = 0..3`, mirror-reflected to `r = 4..7` via `k -> 63 - k`). `HalfYC` optimizes `|psi_0>` with DMRG schedule `((600, 300, 2), (1400, 400, 2), (2200, 400, 2), (2600, 100, 2), (2600, 0, 2), (2600, 0, 3))` from the unpacked `YC8_SEED` initializer (neither the seed nor DMRG is trusted). `ProofYC8` polar-factors every site tensor to exact isometries (`max distance to isometries = 5.4e-11`), symmetrizes and normalizes `C` (`trace minus one = -2.6e-15`, `error of densities = 6.6e-09`), and defines the exact normalized state `|psi_0>` by those polar factors.
+Let `|psi_0>` be a normalized, half-turn-symmetric SU(2)-singlet (`N_tot = 56`, hence `N_up = N_dn = 28`, total spin `J = 0`) MPS on the `8x8` torus laid out as an `8x8` YC8 cylinder (`W = 8` periodic in `x`, `2 * RH = 8` open in `y`, `n = 32` sites in the left half `r = 0..3`, mirror-reflected to `r = 4..7` via `k -> 63 - k`). `HalfYC` optimizes `|psi_0>` with DMRG schedule `((600, 300, 2), (1400, 400, 1), (2200, 400, 1), (2600, 100, 1), (2600, 0, 1))` from the unpacked `YC8_SEED` initializer (neither the seed nor DMRG is trusted). `ProofYC8` polar-factors every site tensor to exact isometries (`max distance to isometries = 5.4e-11`), symmetrizes and normalizes `C` (`trace minus one = 2.0e-15`, `error of densities = 6.7e-09`), and defines the exact normalized state `|psi_0>` by those polar factors. `Proof.step` uses an exact fast path for `ops == [-1], not right` (with `gam(len(y) + 2)`) and caches `norms(z) = |w| * norms(y)` on first insertion.
 
 Across the single open seam between row `0` (`k = x`) and row `7` (`k = 63 - x`), we apply two commuting, half-turn-symmetric, SU(2)-scalar, particle-number-conserving 2-site vertical unitary gates at columns `x = 2` and `x = 5`:
 
@@ -82,13 +82,13 @@ Importing `Hubbard8x8/run.py` directly and comparing `eval_yc_gv2_certified` aga
 
 Measured single-threaded (`OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1`) on Apple M5 (`python -I run.py`):
 
-- `interior = -31.966228`, `err = 4.2e-06`
-- `after nz UV+V01: subtotal = -40.075290`, `err = 1.5e-05`
-- `H0 group [(1, 2), (5, 6)]: subtotal = -42.916947`, `err = 2.3e-05`
-- `H0 group [(2, 3), (4, 5)]: subtotal = -45.678438`, `err = 3.2e-05`
-- `E = -45.678438173 +/- 3.16e-05 => E/64 <= -0.713725102` (outward-rounded to `-0.713725`; `G_v2` lowers the YC8 energy by `-0.002279/site` relative to `E_YC8/64 = -0.711446`).
-- Final stdout JSON: `{"interval": ["-0.803511", "-0.713725"]}` (all progress logged to `stderr`).
-- Isolated 1-core cost: `304.42 s` real (`200.65 s` user, `1.85 s` sys), `1.29 GiB` peak memory footprint (`1.57 GiB` max RSS), `run.py` size `490,095` bytes.
+- `interior = -31.946046`, `err = 4.3e-06`
+- `after nz UV+V01: subtotal = -40.032167`, `err = 1.5e-05`
+- `H0 group [(1, 2), (5, 6)]: subtotal = -42.876741`, `err = 2.3e-05`
+- `H0 group [(2, 3), (4, 5)]: subtotal = -45.659896`, `err = 3.2e-05`
+- `E = -45.659895925 +/- 3.17e-05 => E/64 <= -0.713435378` (outward-rounded to `-0.713435`; `G_v2` lowers the YC8 energy by `-0.002273/site` relative to `E_YC8/64 = -0.711162`).
+- Final stdout JSON: `{"interval": ["-0.803493", "-0.713435"]}` (all progress logged to `stderr`).
+- Isolated 1-core cost: `152.41 s` real (`144.90 s` user, `1.48 s` sys), `1.67 GiB` peak memory footprint (`1.79 GiB` max RSS), `run.py` under `500 KB`.
 
 ## Reproduce
 
