@@ -23,3 +23,4 @@ erdos-1156 3115   # avivorly (#281268), single-file proof, 3115 KiB (1146 KiB in
 erdos-132 4096   # shijc25 (#284406), single-file proof, 3641 KiB (Lean 4.33.1, 424 s)
 Erdos743.erdos_743.variants.bounded_degree 1536   # rafajero (#319688), single-file proof, 1285 KiB (Lean 4.33.1, 194.747 s)
 Green17.green_17.parts.ii 2560   # Asad-Shahab (#186453), single-file proof, 2352 KiB (Lean 4.33.1, 1605.45 s)
+wpc-nakayama-conjecture 1344   # @laurilehtinen, single-file disproof (openai/math @ 0364b3e, Apache-2.0), 1293 KiB (Lean 4.33.1, 439 s)
