@@ -1793,57 +1793,80 @@ def slice_zero(D: np.ndarray, bits: list[int], b_name: int):
     return out, bits[:pos] + bits[pos + 1:]
 
 
-def run_row1_and_row2_shrink(D: np.ndarray) -> np.ndarray:
+def run_row1_and_row2_shrink(D: np.ndarray, buf0: np.ndarray, buf1: np.ndarray) -> np.ndarray:
+    # Row 1 (u=9..17) touches only bits 9..26; bits 0..8 (low 9 bits) are independent.
+    # Reuse 16 low-bit slices (32 MiB temp total instead of 512 MiB D1).
+    D2 = D.reshape(1 << 18, 512)
+    bs = 16
+    b0 = buf0.reshape(-1)
+    b1 = buf1.reshape(-1)
+    b0v = buf0.reshape(1 << 18, bs)
     u0 = M
-    D1 = np.zeros_like(D)
-    for w in NB[u0]:
-        add_match_gen(D, D1, N, w)
-    D0 = D
-    for buf in (D0, D1):
-        for i in range(1, M):
-            u = u0 + i
-            for w in NB[u]:
-                if w != u:
-                    v5_fast(buf, N, u, w)
-    hi, lo = 1 << (N - 1 - u0), 1 << u0
-    D0.reshape(hi, 2, lo)[:, 1, :] = D1.reshape(hi, 2, lo)[:, 0, :]
-    del D1
+    for s in range(0, 512, bs):
+        np.copyto(b0v, D2[:, s:s + bs])
+        b1.fill(0)
+        for w in NB[u0]:
+            add_match_gen(b0, b1, 22, w - 5)
+        for buf in (b0, b1):
+            for i in range(1, M):
+                u = u0 + i
+                for w in NB[u]:
+                    if w != u:
+                        v5_fast(buf, 22, u - 5, w - 5)
+        hi, lo = 1 << (22 - 1 - (u0 - 5)), 1 << (u0 - 5)
+        b0.reshape(hi, 2, lo)[:, 1, :] = b1.reshape(hi, 2, lo)[:, 0, :]
+        np.copyto(D2[:, s:s + bs], b0v)
+    del D2
 
+    # Row 2 (u=18..26) touches only bits 0..8 and 18..26; bits 9..17 are independent.
+    # Reuse buf0 (16 MiB) across 16 middle-bit slices (output = 1 MiB).
+    D3 = D.reshape(512, 512, 512)
+    out = np.empty((512, 512), dtype=np.uint32)
+    bs2 = 16
+    buf_init = buf0.reshape(512, bs2, 512)
     u0 = 2 * M
     w0 = NB[u0][2]
-    assert int(D0.max()) < (1 << 32) // 3, f"uint32 row-2 pre-check tripped (max={int(D0.max())})"
-    D1 = np.zeros(1 << (N - 1), dtype=D0.dtype)
-    for w in (NB[u0][0], NB[u0][1]):
-        add_match_drop(D0, D1, N, w, w0)
-    hi6, lo6 = 1 << (N - 1 - w0), 1 << w0
-    st = max(1, hi6 // 8)
-    S6 = D0.reshape(hi6, 2, lo6)
-    T6 = D1.reshape(hi6, lo6)
-    for i in range(0, hi6, st):
-        T6[i:i + st, :] += S6[i:i + st, 1, :]
-    D0, bits = slice_zero(D0, list(range(N)), w0)
-    for i in range(1, M):
-        u = u0 + i
-        up = bits.index(u)
-        for buf in (D0, D1):
-            for w in NB[u]:
-                if w != u:
-                    v5_fast(buf, len(bits), up, bits.index(w))
-        wr = NB[u][2]
-        D0, nb0 = slice_zero(D0, bits, wr)
-        D1, _ = slice_zero(D1, bits, wr)
-        bits = nb0
-    up0 = bits.index(u0)
-    hi, lo = 1 << (len(bits) - 1 - up0), 1 << up0
-    D0.reshape(hi, 2, lo)[:, 1, :] = D1.reshape(hi, 2, lo)[:, 0, :]
-    del D1
-    return D0
+    base_bits = list(range(9)) + [900, 901, 902, 903] + list(range(18, 27))
+    for s in range(0, 512, bs2):
+        np.copyto(buf_init, D3[:, s:s + bs2, :])
+        d0 = buf_init.reshape(-1)
+        assert int(d0.max()) < (1 << 32) // 3, f"uint32 row-2 pre-check tripped (max={int(d0.max())})"
+        nb = len(base_bits)
+        d1 = b1[:1 << (nb - 1)]
+        d1.fill(0)
+        for w in (NB[u0][0], NB[u0][1]):
+            add_match_drop(d0, d1, nb, base_bits.index(w), base_bits.index(w0))
+        wp = base_bits.index(w0)
+        hi6, lo6 = 1 << (nb - 1 - wp), 1 << wp
+        st = max(1, hi6 // 8)
+        S6 = d0.reshape(hi6, 2, lo6)
+        T6 = d1.reshape(hi6, lo6)
+        for i in range(0, hi6, st):
+            T6[i:i + st, :] += S6[i:i + st, 1, :]
+        d0s, bits = slice_zero(d0, base_bits, w0)
+        for i in range(1, M):
+            u = u0 + i
+            up = bits.index(u)
+            for buf in (d0s, d1):
+                for w in NB[u]:
+                    if w != u:
+                        v5_fast(buf, len(bits), up, bits.index(w))
+            wr = NB[u][2]
+            d0s, nb0 = slice_zero(d0s, bits, wr)
+            d1, _ = slice_zero(d1, bits, wr)
+            bits = nb0
+        up0 = bits.index(u0)
+        hi, lo = 1 << (len(bits) - 1 - up0), 1 << up0
+        d0s.reshape(hi, 2, lo)[:, 1, :] = d1.reshape(hi, 2, lo)[:, 0, :]
+        out[:, s:s + bs2] = d0s.reshape(512, bs2)
+    del D3
+    return out.reshape(-1)
 
 
-def scatter_p(p: int, items: list[tuple[np.ndarray, np.ndarray, bool]]) -> np.ndarray:
-    """Seed D of size 2^N matching row-0 bits p into right masks (flip=True uses ALL_MASK ^ m)."""
+def scatter_p(p: int, items: list[tuple[np.ndarray, np.ndarray, bool]], D: np.ndarray, buf0: np.ndarray, buf1: np.ndarray) -> np.ndarray:
+    """Seed reusable D of size 2^N matching row-0 bits p into right masks (flip=True uses ALL_MASK ^ m)."""
     bits = [u for u in range(M) if (p >> u) & 1]
-    D = np.zeros(1 << N, dtype=np.uint32)
+    D.fill(0)
     if not bits:
         for masks, vals, flip in items:
             n_m = len(masks)
@@ -1864,21 +1887,29 @@ def scatter_p(p: int, items: list[tuple[np.ndarray, np.ndarray, bool]]) -> np.nd
                 sel = (mc & bw) != 0
                 D[mc[sel] ^ bw] += vc[sel]
     assert int(D.max()) < (1 << 31), "uint32 scatter overflow"
-    for u in bits[1:]:
-        nxt = np.zeros(1 << N, dtype=np.uint32)
-        for w in NB[u]:
-            add_match_gen(D, nxt, N, w)
-        assert int(nxt.max()) < (1 << 31), "uint32 scatter overflow"
-        D = nxt
+    if len(bits) > 1:
+        D_hi = D.reshape(512, 1 << 18)
+        bs = 16
+        for s in range(0, 512, bs):
+            np.copyto(buf0, D_hi[s:s + bs].reshape(-1))
+            src, dst = buf0, buf1
+            for u in bits[1:]:
+                dst.fill(0)
+                for w in NB[u]:
+                    add_match_gen(src, dst, 22, w)
+                assert int(dst.max()) < (1 << 31), "uint32 scatter overflow"
+                src, dst = dst, src
+            np.copyto(D_hi[s:s + bs].reshape(-1), src)
     return D
 
 
 def build_v_init(masks: np.ndarray, w_vec: np.ndarray, q_res: np.ndarray | None, r_bounds: tuple | None, q_max: float, scale: float) -> np.ndarray:
-    """Return G-invariant uint16 positive integer vector on masks (canonicalized under full G)."""
+    """Return G-invariant uint16 positive integer vector on masks (chunked unique + searchsorted)."""
     canon = canon_group(masks, S3_LUTS)
-    reps, inv = np.unique(canon, return_inverse=True)
-    del canon
-    inv = inv.astype(np.int32)
+    chunk = 2_000_000
+    parts = [np.unique(canon[s:s + chunk]) for s in range(0, len(canon), chunk)]
+    reps = np.unique(np.concatenate(parts))
+    del parts
     X = extract_rich(reps)
     log_v = X @ w_vec
     if q_res is not None:
@@ -1886,8 +1917,11 @@ def build_v_init(masks: np.ndarray, w_vec: np.ndarray, q_res: np.ndarray | None,
         log_v = log_v + (rmin + q_res.astype(np.float64) * ((rmax - rmin) / q_max))
     log_v = log_v - float(log_v.max())
     v_rep = np.maximum(1, np.round(np.exp(log_v) * scale)).astype(np.uint16)
-    out = v_rep[inv]
-    del reps, inv, X, log_v, v_rep
+    out = np.empty(len(masks), dtype=np.uint16)
+    for s in range(0, len(canon), chunk):
+        e = s + chunk
+        out[s:e] = v_rep[np.searchsorted(reps, canon[s:e])]
+    del canon, reps, X, log_v, v_rep
     gc.collect()
     return out
 
@@ -1909,37 +1943,43 @@ def main():
     q13 = np.frombuffer(zlib.decompress(base64.b85decode(RES_B85.replace("\n", ""))), dtype=np.uint8)
     q12 = np.frombuffer(zlib.decompress(base64.b85decode(RES12_B85.replace("\n", ""))), dtype=np.uint8)
 
-    m13 = layers[13]
-    m12 = layers[12]
-    m_slices = {k: layers[k] for k in range(3, 12)}
-    m_rest_sizes = [len(m_slices[k]) for k in range(3, 12)]
-    m_rest = np.concatenate([m_slices[k] for k in range(3, 12)])
+    m13 = layers.pop()
+    m12 = layers.pop()
+    m_rest_sizes = [len(layers[k]) for k in range(3, 12)]
+    m_rest = np.concatenate(layers[3:12])
     del layers
+    gc.collect()
 
     # Use w13 on k=13 (8-bit res), k=12 (3-bit res), k=11 (0 extra bytes), and exp(-0.22*adj) on k=3..10
     v13 = build_v_init(m13, w13_vec, q13, (META["rmin"], META["rmax"]), 255.0, 6800.0)
     say(f"k=13 v_init ready (len={len(v13):,}, range=[{int(v13.min())}, {int(v13.max())}])")
     v12 = build_v_init(m12, w13_vec, q12, (META["r12_min"], META["r12_max"]), 7.0, 3500.0)
     say(f"k=12 v_init ready (len={len(v12):,}, range=[{int(v12.min())}, {int(v12.max())}])")
-    v11 = build_v_init(m_slices[11], w13_vec, None, None, 1.0, 1200.0)
+    off_11 = sum(m_rest_sizes[:-1])
     v_parts = []
-    for k in range(3, 11):
-        adj_k = adj_score(m_slices[k])
+    off = 0
+    for sz in m_rest_sizes[:-1]:
+        adj_k = adj_score(m_rest[off:off + sz])
+        off += sz
         v_parts.append(np.maximum(1, np.round(np.exp(-0.22 * adj_k) * 800.0)).astype(np.uint16))
         del adj_k
-    v_parts.append(v11)
+    v_parts.append(build_v_init(m_rest[off_11:], w13_vec, None, None, 1.0, 1200.0))
     v_rest = np.concatenate(v_parts)
-    del v_parts, v11, m_slices
+    del v_parts
     gc.collect()
     say(f"k=3..11 v_init ready (len={len(v_rest):,}, range=[{int(v_rest.min())}, {int(v_rest.max())}])")
 
     # Pass 1: w = T_{27-k} J v for ALL k = 3..13 simultaneously (45 D_9 prefixes, 45 MB w_by_q)
+    # Reuse a single 512 MiB D buffer and two 16 MiB scratch buffers (total ~1.0 GiB live).
+    D = np.empty(1 << N, dtype=np.uint32)
+    buf0 = np.empty(16 * (1 << 18), dtype=np.uint32)
+    buf1 = np.empty(16 * (1 << 18), dtype=np.uint32)
     items_p1 = [(m13, v13, True), (m12, v12, True), (m_rest, v_rest, True)]
     w_by_q = {}
     for q in D9_ALL:
-        D = scatter_p(q, items_p1)
-        w_by_q[q] = run_row1_and_row2_shrink(D)
-        del D
+        scatter_p(q, items_p1, D, buf0, buf1)
+        w_by_q[q] = run_row1_and_row2_shrink(D, buf0, buf1)
+    del D, buf0, buf1
     say(f"Pass 1 complete ({len(D9_ALL)} prefixes, max_w1={max(int(a.max()) for a in w_by_q.values()):,})")
     del v13, v12, v_rest, items_p1
     gc.collect()
@@ -1975,13 +2015,15 @@ def main():
     say(f"w_ceil ready: K13={K13} (mx={mx13:,}), K12={K12} (mx={mx12:,}), Kr={Kr} (mx={mxr:,})")
 
     # Pass 2: v2 = T_k J w_ceil for ALL k = 3..13 simultaneously (23 D_9 prefixes!)
+    D = np.empty(1 << N, dtype=np.uint32)
+    buf0 = np.empty(16 * (1 << 18), dtype=np.uint32)
+    buf1 = np.empty(16 * (1 << 18), dtype=np.uint32)
     items_p2 = [(m13, w13_c, False), (m12, w12_c, False), (m_rest, wr_c, False)]
     v2_by_q = {}
     for q in D9_FWD:
-        D = scatter_p(q, items_p2)
-        v2_by_q[q] = run_row1_and_row2_shrink(D)
-        del D
-    del w13_c, w12_c, wr_c, items_p2
+        scatter_p(q, items_p2, D, buf0, buf1)
+        v2_by_q[q] = run_row1_and_row2_shrink(D, buf0, buf1)
+    del D, buf0, buf1, w13_c, w12_c, wr_c, items_p2
     gc.collect()
     say(f"Pass 2 complete ({len(D9_FWD)} prefixes, max_v2={max(int(a.max()) for a in v2_by_q.values()):,})")
 
