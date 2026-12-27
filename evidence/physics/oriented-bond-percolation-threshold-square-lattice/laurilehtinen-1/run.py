@@ -383,7 +383,7 @@ def word(sg, side="R"):
         while 1 + g < len(sg) and sg[1 + g] == 0: g += 1
         need(len(sg) <= D["LMAX"] and g < TA, "word length")
         rest = word(sg[1 + g:], side if side == "R" else ("L0" if g else "L1"))
-        if len(WORD) > 3000: WORD.clear(); WORD[()] = (np.eye(NW), np.zeros((NW, NW)))      # bounded memory
+        if len(WORD) > 6000: WORD.clear(); WORD[()] = (np.eye(NW), np.zeros((NW, NW)))      # bounded memory
         WORD[sg, side] = prod(RUN[side][g][:d + KW + len(sg)], rest)
     return WORD[sg, side]
 
@@ -435,7 +435,7 @@ class Family:
 
     def data(s, sg):
         if sg in s.c: return s.c[sg]
-        if len(s.c) > 120: s.c.clear()                    # bounded memory
+        if len(s.c) > (200 if s.kw == kc else 120): s.c.clear(); _SZ_CACHE.clear()   # bounded memory (~140 MB/family max)
         w = window(sg, "L0" if s.side else "R", s.kw); m = len(w[0]) - d; o = {}; root = s.dev and not sg
         w1_ = window(sg, "L1", s.kw) if s.side else w              # word seen directly after a one
         if root:
@@ -499,78 +499,114 @@ class Items:
     def part(o, mask): return o.take({q: np.flatnonzero(mask[o.own[q]]) for q in "TBL"})
 
 
+_SZ_CACHE = {}
+
+
 def items_of(fam, groups):
     """all generators of the groups (word, first number of zeros)"""
-    nodes, T, te, tn, C, A, bs, be, bn, L, ln = [], [], [], [], [], [], [], [], [], [], []
+    nodes, T, te, tn, C, A, bs, be, bn, L, ln, sz_parts = [], [], [], [], [], [], [], [], [], [], [], []
     for sg, g0 in groups:
         x = fam.data(sg); n = len(nodes); m = len(x["C"])
-        nodes += [("R", sg), ("B", sg), ("V", sg)] + [(t, sg) for t in range(g0, m)]
-        L += [x["R"], x["B"]]; ln += [n, n + 1]
+        key = (id(x), g0)
+        meta = _SZ_CACHE.get(key)
+        if meta is None:
+            nd_list = [("R", sg), ("B", sg), ("V", sg)] + [(t, sg) for t in range(g0, m)]
+            meta = (nd_list, np.array([size(z) for z in nd_list]))
+            if len(_SZ_CACHE) > 8000: _SZ_CACHE.clear()
+            _SZ_CACHE[key] = meta
+        nodes.extend(meta[0]); sz_parts.append(meta[1])
+        L.append(x["R"]); L.append(x["B"]); ln.append(n); ln.append(n + 1)
         if "V" in x: T.append(x["V"]); te.append(x["ve"]); tn.append(np.array([n + 2]))
         a = x["first"][min(g0, G)]
         T.append(x["T"][a:]); te.append(x["te"][a:]); tn.append(n + 3 + x["tt"][a:] - g0)
         C.append(x["C"][g0:]); A.append(x["A"][g0:]); bs.append(x["bs"][g0:]); be.append(x["be"][g0:]); bn.append(n + 3 + np.arange(m - g0))
     c = np.concatenate
-    T, te, C, A, bs, be = c(T), c(te), c(C), c(A), c(bs), c(be)
+    T = c(T) if len(T) > 1 else T[0]
+    te = c(te) if len(te) > 1 else te[0]
+    C = c(C) if len(C) > 1 else C[0]
+    A = c(A) if len(A) > 1 else A[0]
+    bs = c(bs) if len(bs) > 1 else bs[0]
+    be = c(be) if len(be) > 1 else be[0]
+    tn = (c(tn) if len(tn) > 1 else tn[0]).astype(int, copy=False)
+    bn = (c(bn) if len(bn) > 1 else bn[0]).astype(int, copy=False)
+    sz = c(sz_parts) if len(sz_parts) > 1 else sz_parts[0]
     need(all(np.isfinite(z).all() for z in (T, te, C, A, bs, be)), "finite generators")
-    return Items(nodes, np.array([size(z) for z in nodes]), T, te, c(tn).astype(int), C, A, bs, be, c(bn).astype(int), L, np.array(ln))
+    return Items(nodes, sz, T, te, tn, C, A, bs, be, bn, L, np.array(ln))
 
 # ---------------------------------------------------------------- suprema of the forms
 def hist(a, X, quick=False):
     """sum of h_i X_i , largest value for history weights L <= h <= H (one row of weights for every age of the set) ;
     quick: one row that bounds the weights of all ages"""
     if quick:
-        r = a.h1.dot(pos(X))
-        return r if a.L is None else r - a.l1.dot(pos(-X))
-    r = a.H.dot(pos(X))
-    return r if a.L is None else r - a.L.dot(pos(-X))
+        r = a.h1.dot(np.maximum(X, 0.0))
+        return r if a.L is None else r - a.l1.dot(np.maximum(-X, 0.0))
+    r = a.H.dot(np.maximum(X, 0.0))
+    return r if a.L is None else r - a.L.dot(np.maximum(-X, 0.0))
 
 
 def sup_vec(a, Y, quick=False):
     """sup over the late set a of the linear functionals given by the columns of Y"""
     r = a.V.dot(Y).max(0)
-    if len(a.W): r = r + pos(a.W.dot(Y).max(0))
+    if len(a.W): r = r + np.maximum(a.W.dot(Y).max(0), 0.0)
     if len(a.Z): x = hist(a, a.Z.dot(Y), quick); r = r + (x if quick else x.max(0))
-    if len(a.S): r = r + np.sqrt((a.S.dot(Y) ** 2).sum(0))
+    if len(a.S):
+        sY = a.S.dot(Y)
+        r = r + np.sqrt((sY * sY).sum(0))
     return r
 
 
-def sup_ball(a, Bm, C, A, beta=None, quick=False):
+def sup_ball(a, Bm, C, A, beta=None, quick=False, Y=None, Z=None):
     """sup over the late set a and the balls C + z A, |z| <= 1 ;
     with beta: over the sections (1 - beta.z) C + z A, |z| <= 1 - beta.z, of the same cones"""
     n, d1 = len(C), d - 1
-    Y, Z = Bm.dot(C.T), Bm.dot(A.reshape(-1, A.shape[2]).T)
+    if Y is None:
+        Y, Z = Bm.dot(C.T), Bm.dot(A.reshape(-1, A.shape[2]).T)
     if beta is not None:
-        b2 = (beta ** 2).sum(1); g2 = 1 / (1 - b2); un = beta / np.maximum(np.sqrt(b2), 1e-300)[:, None]
+        b2 = (beta * beta).sum(1); g2 = 1.0 / (1.0 - b2); un = beta / np.maximum(np.sqrt(b2), 1e-300)[:, None]
 
     def val(M):
         """centre and half width of the range of the functionals given by the rows of M"""
         c, v = M.dot(Y), M.dot(Z).reshape(len(M), n, d1)
         if beta is None: return c, np.sqrt(np.einsum("ijk,ijk->ij", v, v))
         w = v - c[:, :, None] * beta; wp = np.einsum("ijk,jk->ij", w, un)
-        return g2 * (c - np.einsum("ijk,jk->ij", v, beta)), np.sqrt(g2 * pos((w ** 2).sum(2) - wp ** 2) + (g2 * wp) ** 2)
+        return g2 * (c - np.einsum("ijk,jk->ij", v, beta)), np.sqrt(g2 * np.maximum(np.einsum("ijk,ijk->ij", w, w) - wp * wp, 0.0) + (g2 * wp) ** 2)
     c, q = val(a.V); r = (c + q).max(0)
-    if len(a.W): c, q = val(a.W); r = r + pos((c + q).max(0))
+    if len(a.W): c, q = val(a.W); r = r + np.maximum((c + q).max(0), 0.0)
     if len(a.Z): c, q = val(a.Z); x = hist(a, c + q, quick); r = r + (x if quick else x.max(0))
-    if len(a.S): c, q = val(a.S); r = r + np.sqrt((c ** 2).sum(0)) + np.sqrt((q ** 2).sum(0))
+    if len(a.S): c, q = val(a.S); r = r + np.sqrt((c * c).sum(0)) + np.sqrt((q * q).sum(0))
     return r
 
 
-def open_balls(a, M, C, A, err):
+def open_balls(a, M, C, A, err, BC=None, BA=None):
     """balls for which F <= 0 on a x ball is not proved. Last test: the section on which F(v0, .) is constant ;
     a point of the ball is at most 1/(1-|beta|) times smaller than its multiple in the section, so are all errors"""
-    j = np.flatnonzero(sup_ball(a, M, C, A, None, True) + err > 0)
-    if len(j): j = j[sup_ball(a, M, C[j], A[j]) + err[j] > 0]
+    if BC is None:
+        BC, BA = M.dot(C.T), M.dot(A.reshape(-1, A.shape[2]).T)
+    j = np.flatnonzero(sup_ball(a, M, C, A, None, True, BC, BA) + err > 0)
+    if len(j):
+        BA3 = BA.reshape(BC.shape[0], len(C), d - 1)
+        Zj = BA3[:, j, :].reshape(BC.shape[0], -1)
+        j = j[sup_ball(a, M, C[j], A[j], None, False, BC[:, j], Zj) + err[j] > 0]
     if len(j) and a.v0 is not None:
         y = a.v0.dot(M); f0, fA = C[j].dot(y), A[j].dot(y)
-        beta = fA / np.where(f0 < 0, f0, -1.0)[:, None]; b = np.sqrt((beta ** 2).sum(1)); k = (f0 < 0) & (b < 0.95)
+        beta = fA / np.where(f0 < 0, f0, -1.0)[:, None]; b = np.sqrt((beta * beta).sum(1)); k = (f0 < 0) & (b < 0.95)
         beta[~k] = 0; b[~k] = 0
-        j = j[~(k & (sup_ball(a, M, C[j], A[j], beta) + err[j] / (1 - b) * SAFE <= 0))]
+        BA3 = BA.reshape(BC.shape[0], len(C), d - 1)
+        Zj = BA3[:, j, :].reshape(BC.shape[0], -1)
+        j = j[~(k & (sup_ball(a, M, C[j], A[j], beta, False, BC[:, j], Zj) + err[j] / (1 - b) * SAFE <= 0))]
     return j
+
+
+_LATE_CACHE = {}
 
 
 def sup_late(a, b, Bm, err):
     """sup of F over two late sets ; cheap bounds first, the next one only when F + err <= 0 is not yet proved"""
+    key = (id(a), id(b))
+    hit = _LATE_CACHE.get(key)
+    if hit is not None and (hit[0] + err <= 0 or hit[1] == err):
+        return hit[0]
+
     def one(a, b, Bm, quick):
         sv = lambda X_: sup_vec(a, Bm.dot(X_.T), quick)
         r = sv(b.V).max()
@@ -581,11 +617,13 @@ def sup_late(a, b, Bm, err):
     for quick in (True, False):
         for x, y, M in ((a, b, Bm), (b, a, Bm.T)):
             r = one(x, y, M, quick)
-            if r + err <= 0: return r
+            if r + err <= 0:
+                _LATE_CACHE[key] = (r, err)
+                return r
 
     def ex(a, Y):
         r = np.zeros(Y.shape[1])
-        if len(a.W): r = r + pos(a.W.dot(Y).max(0))
+        if len(a.W): r = r + np.maximum(a.W.dot(Y).max(0), 0.0)
         if len(a.Z): r = r + hist(a, a.Z.dot(Y)).max(0)
         if len(a.S): r = r + np.sqrt((a.S.dot(Y) ** 2).sum(0))
         return r
@@ -594,22 +632,33 @@ def sup_late(a, b, Bm, err):
     if len(b.W): c += ex(a, Bm.dot(b.W.T)).max()
     if len(b.Z):
         Y = Bm.dot(b.Z.T); e = np.zeros(len(b.Z))
-        if len(a.W): e = e + pos(a.W.dot(Y).max(0))
+        if len(a.W): e = e + np.maximum(a.W.dot(Y).max(0), 0.0)
         if len(a.S): e = e + np.sqrt((a.S.dot(Y) ** 2).sum(0))
         c += b.H.dot(e).max()
         if len(a.Z):
-            X = a.Z.dot(Y); P2 = a.H.dot(pos(X)).dot(b.H.T)
-            if a.L is not None and b.L is not None: P2 = P2 - a.L.dot(pos(-X)).dot(b.L.T)
+            X = a.Z.dot(Y); P2 = a.H.dot(np.maximum(X, 0.0)).dot(b.H.T)
+            if a.L is not None and b.L is not None: P2 = P2 - a.L.dot(np.maximum(-X, 0.0)).dot(b.L.T)
             c += P2.max()
     if len(b.S):
         Y = Bm.dot(b.S.T); n = lambda M: np.sqrt((M.dot(Y) ** 2).sum(1))
         if len(a.W): c += n(a.W).max()
         if len(a.Z): c += a.H.dot(n(a.Z)).max()
         if len(a.S): c += float(np.sqrt((a.S.dot(Y) ** 2).sum()))
-    return (T + c).max()
+    res = (T + c).max()
+    _LATE_CACHE[key] = (res, err)
+    return res
 
 
 CNT = {"pairs": 0}
+
+
+def append_cols2(M, c1, c2):
+    r, k_ = M.shape
+    out = np.empty((r, k_ + 2))
+    out[:, :k_] = M
+    out[:, k_] = c1
+    out[:, k_ + 1] = c2
+    return out
 
 
 def scan(P, Q, ch=256, cw=1536):
@@ -632,19 +681,24 @@ def failing(X_, Y_, Bm, ch=128, cw=1024):
     def add(p, i, q, j):
         if len(i): out.append((p, i, q, j))
     if len(X_.T) and len(Y_.T):                        # value + error of the left vector + error of the right vector as one matrix product
-        i, j = scan(np.c_[X_.T, X_.te.dot(aB.dot(Y_.mt)), np.ones(len(X_.T))], np.c_[Bm.dot(Y_.T.T).T, np.ones(len(Y_.T)), Y_.te.dot(X_.mt.dot(aB))])
+        i, j = scan(append_cols2(X_.T, X_.te.dot(aB.dot(Y_.mt)), 1.0), append_cols2(Bm.dot(Y_.T.T).T, 1.0, Y_.te.dot(X_.mt.dot(aB))))
         add("T", i, "T", j)
 
     def ball_tail(P_, R_, M, swap):
-        n, BX_ = len(P_.C), M.dot(R_.T.T).T; eb, et_ = P_.be.dot(abs(M).dot(R_.mt)) * SAFE, R_.te.dot(P_.mb.dot(abs(M))) * SAFE
-        C1, A1 = np.c_[P_.C, eb, np.ones(n)], P_.A
+        n, BX_ = len(P_.C), M.dot(R_.T.T).T; AM = abs(M)
+        eb, et_ = P_.be.dot(AM.dot(R_.mt)) * SAFE, R_.te.dot(P_.mb.dot(AM)) * SAFE
+        C1, A1 = append_cols2(P_.C, eb, 1.0), P_.A; nb_ = A1.shape[2]
         I, J = [], []
         for b in range(0, len(BX_), cw):
-            y = BX_[b:b + cw]; Q = np.c_[y, np.ones(len(y)), et_[b:b + cw]].T; y = y.T
+            y = BX_[b:b + cw]; Q = append_cols2(y, 1.0, et_[b:b + cw]).T; yT = y.T; mc = yT.shape[1]
             for a in range(0, n, ch):
-                f0 = C1[a:a + ch].dot(Q); v = A1[a:a + ch].reshape(-1, A1.shape[2]).dot(y).reshape(-1, d1, y.shape[1])
+                f0 = C1[a:a + ch].dot(Q)
+                neg = f0 < 0
+                if not neg.any():
+                    i, j = np.nonzero(~neg); I.append(a + i); J.append(b + j); continue
+                v = A1[a:a + ch].reshape(-1, nb_).dot(yT).reshape(-1, d1, mc)
                 S = np.einsum("ijk,ijk->ik", v, v)
-                ok = (f0 < 0) & (S * SAFE < f0 * f0)
+                ok = neg & (S * SAFE < f0 * f0)
                 if not ok.all(): i, j = np.nonzero(~ok); I.append(a + i); J.append(b + j)
         if I:
             I, J = np.concatenate(I), np.concatenate(J)
@@ -662,13 +716,16 @@ def failing(X_, Y_, Bm, ch=128, cw=1024):
                 g = A_[:, q].dot(BC); M = A_[:, q].dot(BA).reshape(n, n2, d1)
                 s1 += g * g; m2 += np.einsum("ijk,ijk->ij", M, M); cr += g * np.einsum("ijk,ijk->ij", M, f2)
             ph = np.maximum(-f0, 1e-300)               # -F >= ph (1-|f1|/ph)(1-|f2|/ph) - |M + f1 f2^T/ph|
-            r = np.sqrt(pos(m2 + 2 * cr / ph + s1 * s2 / ph ** 2) + 1e-12 * (m2 + s1 * s2 / ph ** 2))
+            r = np.sqrt(np.maximum(m2 + 2 * cr / ph + s1 * s2 / ph ** 2, 0.0) + 1e-12 * (m2 + s1 * s2 / ph ** 2))
             a1, a2 = np.sqrt(s1) * SAFE, np.sqrt(s2) * SAFE
             ok = (f0 < 0) & (a1 < ph) & (a2 < ph) & ((ph - a1) * (ph - a2) >= r * ph * SAFE)
-            i, j = np.nonzero(~ok); add("B", a + i, "B", j)
+            if not ok.all(): i, j = np.nonzero(~ok); add("B", a + i, "B", j)
 
     def late(P_, R_, M, swap):
-        BX_, AM = M.dot(R_.T.T), abs(M)
+        AM = abs(M)
+        BX_ = M.dot(R_.T.T) if len(R_.T) else None
+        BC = M.dot(R_.C.T) if len(R_.C) else None
+        BA = M.dot(R_.A.reshape(-1, R_.A.shape[2]).T) if len(R_.C) else None
         for i, parts in enumerate(P_.L):
             bt, bb = np.zeros(len(R_.T), bool), np.zeros(len(R_.C), bool)
             for a in parts:
@@ -676,10 +733,11 @@ def failing(X_, Y_, Bm, ch=128, cw=1024):
                 if len(R_.T):
                     e = (rM.dot(R_.mt) + R_.te.dot(mM)) * SAFE; j = np.flatnonzero(sup_vec(a, BX_, True) + e > 0)
                     if len(j): bt[j[sup_vec(a, BX_[:, j]) + e[j] > 0]] = True
-                if len(R_.C): bb[open_balls(a, M, R_.C, R_.A, (rM.dot(R_.mb) + R_.be.dot(mM)) * SAFE)] = True
+                if len(R_.C): bb[open_balls(a, M, R_.C, R_.A, (rM.dot(R_.mb) + R_.be.dot(mM)) * SAFE, BC, BA)] = True
             for q, b in (("T", bt), ("B", bb)):
-                j = np.flatnonzero(b); z = np.full(len(j), i)
-                add(q, j, "L", z) if swap else add("L", z, q, j)
+                if b.any():
+                    j = np.flatnonzero(b); z = np.full(len(j), i)
+                    add(q, j, "L", z) if swap else add("L", z, q, j)
     late(X_, Y_, Bm, False); late(Y_, X_, Bm.T, True)
     for i, a in enumerate(X_.L):
         for j, b in enumerate(Y_.L):
@@ -817,6 +875,7 @@ def refine(name, FP, FQ, X_, Y_, Bm, lev, hist):
 
 def verify(name, Bm, FP, FQ, n0, gmin=0):
     """F <= 0 for all pairs of pasts ; gmin > 0: only for zeros that belong to a run of at least gmin zeros"""
+    _LATE_CACHE.clear(); _SZ_CACHE.clear()
     X_, Y_, hist, c0 = FP.start(n0), FQ.start(n0), [], CNT["pairs"]
     zx, zy = (np.array([min(zeros(x), gmin) for x in Z.nodes]) for Z in (X_, Y_))
     for z in np.unique(zx):

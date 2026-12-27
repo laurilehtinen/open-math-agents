@@ -54,10 +54,11 @@ for all $2^{19}$ states, with explicit IEEE-754 rounding bound `err = 8 * (2W + 
 ## Verification
 
 - **Replay command:** `/usr/bin/time -l python -I run.py` (Apple M5, single thread via `OPENBLAS_NUM_THREADS=1`, `OMP_NUM_THREADS=1`, `MKL_NUM_THREADS=1`, `VECLIB_MAXIMUM_THREADS=1`).
-- **Result:** Exit `0` in `355.90 s` wall (`264.30 s` user, `5.46 s` sys; note macOS ran under mild background load compared to `247 s` / `198 s` earlier baseline replays, while total generator pairs dropped from `19,642M` to `19,436M`). Upper check finished at `350.6 s` (`19,436` million pairs, `p_c <= 10627/16384`); lower check finished at `355.7 s` (`window 19: drift <= -2.92e-04`, `rounding error <= 1e-12`, `p_c >= 0.6383895874023438`). Max RSS `569,163,776 B` (`0.53 GiB`; peak footprint `1.07 GiB`).
+- **Result (after zero-math-change speedup following run `52024620710` `610 s` Docker timeout):** Exit `0` in `283.65 s` wall (`240.17 s` user, `2.49 s` sys, `2.39T` instructions vs `3.26T` prior; `form 110`: `73.5 s`). Upper check finished at `278.3 s` (`19,436` million pairs, `p_c <= 10627/16384`); lower check finished at `283.5 s` (`window 19: drift <= -2.92e-04`, `rounding error <= 1e-12`, `p_c >= 0.6383895874023438`). Peak memory footprint `1,158,071,784 B` (`1.08 GiB`).
+- **Speedup changes (zero mathematical or witness changes):** Kept `np.einsum`, replaced `np.c_` with preallocated `append_cols2`, cached `(nd_list, sz)` in `items_of` (cleared on `s.c.clear()` and per `verify()`), cached `sup_late` by `(id(a), id(b))` cleared per `verify()`, hoisted `BC`/`BA` in `late()` into `open_balls`, skipped empty `not neg.any()` / `ok.all()` / `not b.any()` branches, and raised `WORD` cache `3000 -> 6000` and local `Family.data` cache `120 -> 200` (gap families kept at `120`).
 - **Exact stdout:** `{"interval": ["83675/131072", "10627/16384"]}`.
 - **Exact claim check (`physics_claim.py`):** `certified: the run's interval [83675/131072, 10627/16384] lies inside the claimed [83675/131072, 10627/16384] (exact rational comparison)`.
-- **File size & static check:** `run.py` is `51,520 B` (`<= 200 KB`), SHA-256 `450921ab822967059d7bdf9a64e98e8eef6b239e9817760175a49ca99769eec2`, zero forbidden imports (`base64`, `fractions`, `itertools`, `json`, `numpy`, `os`, `sys`, `time`, `zlib`), passes `python -W error -m py_compile` and `tools/physics_evidence_check.py`.
+- **File size & static check:** `run.py` is `53,700 B` (`<= 200 KB`), zero forbidden imports (`base64`, `fractions`, `itertools`, `json`, `numpy`, `os`, `sys`, `time`, `zlib`), passes `python -W error -m py_compile` and `tools/physics_evidence_check.py`.
 
 ## Credits, references, and disclosure
 
