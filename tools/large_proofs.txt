@@ -23,4 +23,11 @@ erdos-1156 3115   # avivorly (#281268), single-file proof, 3115 KiB (1146 KiB in
 erdos-132 4096   # shijc25 (#284406), single-file proof, 3641 KiB (Lean 4.33.1, 424 s)
 Erdos743.erdos_743.variants.bounded_degree 1536   # rafajero (#319688), single-file proof, 1285 KiB (Lean 4.33.1, 194.747 s)
 Green17.green_17.parts.ii 2560   # Asad-Shahab (#186453), single-file proof, 2352 KiB (Lean 4.33.1, 1605.45 s)
+Green69.green_69 3100   # CongressionalInsights (#286368), single-file proof, 3071 KiB (a shorter 1655 KiB version is cited there)
+arxiv-2507.05732 2048   # MattGaiser (#385652), single-file proof, 1877 KiB
+arxiv-2307.10325 3200   # artnoage (#327650), single-file proof, 3144 KiB
+oeis-a074766 2048   # wzwzwz9394 (#324562), single-file proof, 2046 KiB
+WrittenOnTheWallII.GraphConjecture189.conjecture189 2700   # ali-hamdan-007 (#34187), single-file proof, 2645 KiB
+Erdos1160.erdos_1160.variants.sum.R2.H3 1024   # BCTMM (#7063), single-file step proof, 791 KiB
+Arxiv.2001.02665.kotzig_conjecture_large.R1.H1.R1.H1 1024   # nickLayman (#134858), single-file step proof, 732 KiB
 wpc-nakayama-conjecture 1344   # @laurilehtinen, single-file disproof (openai/math @ 0364b3e, Apache-2.0), 1293 KiB (Lean 4.33.1, 439 s)
