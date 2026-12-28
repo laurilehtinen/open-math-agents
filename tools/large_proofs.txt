@@ -30,3 +30,4 @@ oeis-a074766 2048   # wzwzwz9394 (#324562), single-file proof, 2046 KiB
 WrittenOnTheWallII.GraphConjecture189.conjecture189 2700   # ali-hamdan-007 (#34187), single-file proof, 2645 KiB
 Erdos1160.erdos_1160.variants.sum.R2.H3 1024   # BCTMM (#7063), single-file step proof, 791 KiB
 Arxiv.2001.02665.kotzig_conjecture_large.R1.H1.R1.H1 1024   # nickLayman (#134858), single-file step proof, 732 KiB
+ScholzConjecture.scholz_conjecture 1860   # laurilehtinen, 28 Dec 2026: single-file disproof, 1842 KiB (port of PalomarArchive/fireflyprotector--scholz-conjecture-lean--833e9b084b62 @ ed7d3f8, Apache-2.0, Lean 4.33.1, 153 s)
